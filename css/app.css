@@ -234,6 +234,21 @@ a { color: var(--accent); }
 .target-form > .btn { margin-top: 25px; }
 .target-form label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; color: var(--text-2); flex: 1 1 160px; min-width: 0; max-width: 240px; }
 .target-form .input { width: 100%; }
+/* 졸업사정 */
+.grad-table td, .grad-table th { white-space: nowrap; }
+.grad-table td:nth-child(2) { font-family: var(--sans); text-align: left; color: var(--text); }
+.grad-row { cursor: pointer; }
+.grad-row.grad-n td { color: var(--danger); }
+.grad-row.grad-n td:first-child { color: var(--danger); }
+.grad-detail td { background: var(--bg); text-align: left; white-space: normal; }
+.grad-list { display: flex; flex-direction: column; gap: 4px; font-family: var(--sans); font-size: 13px; color: var(--text); }
+.grad-list > div { display: grid; grid-template-columns: minmax(0, 1fr) 120px 48px 40px 52px; gap: 8px; align-items: center; }
+.grad-list .mono { text-align: right; }
+.grad-item { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line-soft); }
+.levels-list { display: flex; flex-direction: column; }
+.levels-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 0; border-top: 1px solid var(--line-soft); }
+.levels-info { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.seg.seg-sm button { min-height: 36px; padding: 0 10px; font-size: 13px; }
 .advice-list { display: flex; flex-direction: column; gap: 10px; }
 .advice-row { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; background: var(--surface); }
 .advice-row.best { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }

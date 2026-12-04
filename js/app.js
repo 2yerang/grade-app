@@ -4,7 +4,8 @@ import { renderApp, semTitle, adviceOpts } from './ui/views.js';
 import { mountLayer, confirmDialog, alertDialog, promptDialog, actionSheet, pickDialog, toast } from './ui/dialogs.js';
 import { openCourseSheet } from './ui/sheet.js';
 import { esc, icon, fmtGpa, fmtCr } from './ui/h.js';
-import { TERMS, TERM_BY_ID, LETTERS, categoryInfo } from './domain/grades.js';
+import { TERMS, TERM_BY_ID, LETTERS, categoryInfo, defaultGraduationItems } from './domain/grades.js';
+import { graduationLosses } from './domain/graduation.js';
 import { semName, sortSemesters, cumulative, waivedCredits, allCourses, isSeasonal } from './domain/calc.js';
 import { waiveCheck, findCourse, cloneScenario, nextTerm, syncFromCurrent } from './domain/rules.js';
 import { planAdvice } from './domain/advisor.js';
@@ -261,13 +262,19 @@ async function applyWaive(c) {
   const x = cloneScenario(scn);
   findCourse(x, c.id).c.waived = true;
   const after = cumulative(x, st()).gpa;
+  // 졸업사정: 이수 Y였던 항목이 N이 되면 경고 (PRD 14.5)
+  const losses = graduationLosses(scn, x, st());
+  const lossText = losses.length ? `포기 후 ${losses.map((l) => l.text).join(', ')}` : '';
   if (!sim) {
     const ok = await confirmDialog({
       title: '학점포기 적용',
-      body: `${esc(c.name)} (${esc(c.grade)}, ${fmtCr(c.credits)}학점)에 W를 붙이고 누적 평점·이수 학점에서 뺍니다. 누적 <b class="mono">${fmtGpa(before)} → ${fmtGpa(after)}</b>`,
+      body: `${esc(c.name)} (${esc(c.grade)}, ${fmtCr(c.credits)}학점)에 W를 붙이고 누적 평점·이수 학점에서 뺍니다. 누적 <b class="mono">${fmtGpa(before)} → ${fmtGpa(after)}</b>${lossText ? `<br><b style="color:var(--danger)">⚠ ${esc(lossText)} — 졸업사정에서 탈락할 수 있습니다</b>` : ''}`,
       note: `학점포기는 한 번 하면 되돌릴 수 없습니다. 포털에서 실제로 신청한 뒤에 적용하세요.${chk.retakeNeeded ? ' 핵심교양은 포기한 만큼 다시 이수해야 합니다.' : ''} 포기한 과목은 재수강할 수 없습니다.`,
       ok: '적용', danger: true,
     });
+    if (!ok) return;
+  } else if (lossText) {
+    const ok = await confirmDialog({ title: '졸업사정 부족', body: `⚠ ${esc(lossText)}. 그래도 포기를 가정할까요?`, ok: '가정하기' });
     if (!ok) return;
   }
   c.waived = true;
@@ -275,7 +282,7 @@ async function applyWaive(c) {
   if (c.plan === 'waive' || c.plan === 'none') c.plan = sim ? 'waive' : 'none';
   if (sim && !c.assumption) c.assumption = 'waive';
   commit();
-  toast(`${c.name} 학점포기 ${sim ? '가정' : '적용'} · 누적 ${fmtGpa(after)}${chk.retakeNeeded ? ' · 재이수 필요' : ''}`);
+  toast(`${c.name} 학점포기 ${sim ? '가정' : '적용'} · 누적 ${fmtGpa(after)}${chk.retakeNeeded ? ' · 재이수 필요' : ''}${lossText ? ` · ⚠ ${lossText}` : ''}`);
 }
 
 async function unWaive(c) {
@@ -308,7 +315,7 @@ function addAutoRetake(scn, c) {
   s.courses.push({
     id: uid('crs'), name: c.name, credits: c.credits, category: c.category, isRequired: c.isRequired, delivery: c.delivery, track: c.track,
     plan: 'none', planGrade: null, gradingType: 'letter', grade: c.planGrade, retakeOf: c.id, courseCode: c.courseCode,
-    waived: false, waivedAt: null, assumption: 'retake', autoFromPlan: c.id,
+    waived: false, waivedAt: null, assumption: 'retake', autoFromPlan: c.id, program: c.program || null, level: c.level ?? null,
   });
   return s;
 }
@@ -765,6 +772,27 @@ root.addEventListener('click', (e) => {
     case 'edit-points': return editPoints();
     case 'add-category': return addCategory();
     case 'del-category': return delCategory(Number(t.dataset.idx));
+    // 졸업사정
+    case 'grad-toggle': state.ui.gradOpen = { ...state.ui.gradOpen, [id]: !state.ui.gradOpen?.[id] }; return render();
+    case 'levels-toggle': state.ui.levelsOpen = !state.ui.levelsOpen; return render();
+    case 'set-program': case 'set-level': {
+      const f = findCourse(scn, id); // 소속·단위는 졸업사정 집계용 정보라 잠긴 학기도 바로 수정
+      if (!f) return;
+      if (act === 'set-program') f.c.program = t.dataset.v;
+      else f.c.level = f.c.level === Number(t.dataset.v) ? null : Number(t.dataset.v);
+      return commit();
+    }
+    case 'grad-level': {
+      const g = st().graduationItems[Number(t.dataset.idx)];
+      const l = Number(t.dataset.v);
+      g.levels = g.levels.includes(l) ? g.levels.filter((x) => x !== l) : [...g.levels, l].sort();
+      return commit();
+    }
+    case 'grad-add': st().graduationItems.push({ id: uid('g'), group: 'major', name: '새 항목', credits: 0, scope: 'all', levels: [] }); return commit();
+    case 'grad-del': st().graduationItems.splice(Number(t.dataset.idx), 1); return commit();
+    case 'grad-reset':
+      return confirmDialog({ title: '졸업사정 항목 기본값', body: '항목을 2026-12-04 HY-in 화면 기준 기본값(주전공 4개·부전공 2개)으로 되돌립니다.', ok: '되돌리기' })
+        .then((ok) => { if (ok) { st().graduationItems = defaultGraduationItems(); commit(); } });
     default:
   }
 });
@@ -774,6 +802,7 @@ root.addEventListener('change', (e) => {
   if (t.dataset.set) return onSettingChange(t);
   const a = t.dataset.actChange;
   if (a === 'plan-grade') return setPlanGrade(t.dataset.id, t.value);
+  if (a === 'levels-all') { state.ui.levelsAll = t.checked; return render(); }
   if (a === 'compare-pick') {
     const sel = [...root.querySelectorAll('[data-act-change="compare-pick"]:checked')].map((x) => x.value);
     if (sel.length > 3) { t.checked = false; return toast('최대 3개까지 비교할 수 있습니다'); }
@@ -788,7 +817,7 @@ root.addEventListener('submit', (e) => {
 });
 
 root.addEventListener('keydown', (e) => {
-  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.crow[data-act]')) { e.preventDefault(); e.target.click(); }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.crow[data-act], .grad-row[data-act]')) { e.preventDefault(); e.target.click(); }
 });
 
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);

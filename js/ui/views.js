@@ -5,9 +5,10 @@ import {
   summarize, sortSemesters, semName, semShort, isSeasonal, trend, distribution, cumulative, percentile, waivedCredits, allCourses, semesterStats,
 } from '../domain/calc.js';
 import { checkRegistration } from '../domain/registration.js';
-import { targetAnalysis, planAdvice, defaultAdviceMode, pendingLetterCredits } from '../domain/advisor.js';
-import { planLists, applyPlans, compareRetakeVsWaive, retakeEffects, findCourse, retakeSemesterImpact } from '../domain/rules.js';
-import { DELIVERY_LABEL, LETTERS, categoryInfo, WAIVABLE_LABEL, gradePoint } from '../domain/grades.js';
+import { targetAnalysis, planAdvice, defaultAdviceMode, pendingLetterCredits, applyChoice } from '../domain/advisor.js';
+import { planLists, applyPlans, compareRetakeVsWaive, retakeEffects, findCourse, retakeSemesterImpact, withoutPlans } from '../domain/rules.js';
+import { DELIVERY_LABEL, LETTERS, categoryInfo, WAIVABLE_LABEL, gradePoint, LEVELS, PROGRAM_LABEL } from '../domain/grades.js';
+import { graduationReport, graduationLosses, courseProgram } from '../domain/graduation.js';
 
 // ── 공통 계산 캐시 (렌더 1회분) ──
 function ctx() {
@@ -17,7 +18,8 @@ function ctx() {
   const reg = checkRegistration(scn, st);
   const cur = currentScenario();
   const curSum = scn === cur ? sum : summarize(cur, st);
-  return { scn, st, sum, reg, cur, curSum, sim: scn.kind === 'simulation' };
+  const grad = graduationReport(scn, st);
+  return { scn, st, sum, reg, cur, curSum, grad, sim: scn.kind === 'simulation' };
 }
 
 function semSub(s, stats) {
@@ -43,6 +45,7 @@ function sidebar(c) {
     <nav class="nav" aria-label="주 메뉴">
       ${navItem('dashboard', c.sim ? '시뮬레이션 개요' : '대시보드')}
       ${navItem('plans', '재수강·학점포기')}
+      ${navItem('graduation', '졸업사정')}
       ${navItem('settings', '설정')}
     </nav>
     <div style="display:flex;flex-direction:column;gap:6px;flex:1;min-height:0">
@@ -201,7 +204,7 @@ function dashboard(c) {
   </div>
   <div class="dash-grid">
     ${chartCard(c)}
-    <div class="stack">${waiveGauge(c)}${distCard(c)}</div>
+    <div class="stack">${gradCard(c)}${waiveGauge(c)}${distCard(c)}</div>
   </div>`;
 }
 
@@ -225,6 +228,8 @@ function courseRow(c, x, sem, { compact = false } = {}) {
   if (x.plan === 'retake') sub.push(`재수강 예정${x.planGrade ? ` (예상 ${esc(x.planGrade)})` : ''}`);
   if (x.plan === 'waive' && !x.waived) sub.push('포기 예정');
   const tags = [tag(x.category)];
+  if (x.level) tags.push(tag(x.level + "단위", "soft"));
+  if (x.program && x.program !== "other" && x.program !== courseProgramDefault(c, x)) tags.push(tag(PROGRAM_LABEL[x.program], "soft"));
   if (x.isRequired) tags.push(tag('필수', 'strong'));
   if (x.retakeOf) tags.push(tag('재수강', 'accent'));
   if (x.assumption && c.sim) tags.push(tag('가정', 'assume'));
@@ -418,8 +423,15 @@ function advicePage(c) {
   };
   const last = r.rows.length - 1;
   const names = (l) => l.map((x) => esc(x.name)).join('·');
+  const advBase = withoutPlans(c.scn);
   const rows = r.rows.map((row, i) => {
     const notes = [];
+    // 졸업사정: 이 조합의 학점포기로 이수 Y였던 항목이 N이 되는지 (PRD 14.5)
+    const losses = row.waives.length
+      ? graduationLosses(advBase, applyChoice(advBase, new Map(row.retakes.map((x) => [x.c.id, x.grade])), new Set(row.waives.map((x) => x.c.id))), c.st)
+      : [];
+    row.gradTag = losses.length ? tag('졸업 조건 부족 발생', 'danger') : tag('졸업 조건 유지', 'soft');
+    if (losses.length) notes.push(`<span style="color:var(--danger)">포기 후 ${losses.map((l) => esc(l.text)).join(', ')}</span>`);
     if (row.conditional.length) notes.push(`${names(row.conditional.map((x) => x.c))}: 해당 학기 미개설 과목일 때만 포기 가능`);
     if (row.retakeNeeded) notes.push(`핵심교양 ${fmtCr(row.retakeNeeded)}학점 재이수 필요`);
     const alts = row.alts.slice(0, 2).map((a) => [
@@ -429,7 +441,7 @@ function advicePage(c) {
     const title = o.mode === 'fixed' ? row.label : `${row.label} <span class="muted">+ ${row.waiveCredits ? `포기 ${fmtCr(row.waiveCredits)}학점` : '포기 없음'}</span>`;
     return `<article class="advice-row${i === last ? ' best' : ''}">
       <div class="advice-head">
-        <div class="advice-title"><b>${title}</b>${i === last ? tag('가장 높음', 'accent') : ''}${row.matchesCurrent ? tag('지금 계획과 같음', 'ok') : ''}</div>
+        <div class="advice-title"><b>${title}</b>${i === last ? tag('가장 높음', 'accent') : ''}${row.matchesCurrent ? tag('지금 계획과 같음', 'ok') : ''}${row.gradTag}</div>
         <div class="advice-num"><span class="big-num" style="font-size:22px">${fmtGpa(row.gpa)}</span>${delta(row.gpa, r.baseGpa)}<span class="muted small">백분위 ${fmtPct(row.percentile)}</span></div>
       </div>
       ${o.mode === 'fixed' ? '' : `<div class="advice-line"><span class="advice-k">재수강</span>${row.retakes.length ? row.retakes.map((x) => pill(x, 'r')).join('') : '<span class="muted small">없음</span>'}</div>`}
@@ -521,6 +533,7 @@ function resultPanel(c) {
       <div class="rp-list">${impacts.map((i) => `<div style="flex-direction:column;gap:2px"><span><b>${esc(semName(i.sem))}</b> <span class="mono">${fmtGpa(i.before)}</span> → <b class="mono">${fmtGpa(i.current)}</b></span>
         <span class="small muted">유지 ${fmtGpa(i.keep)} · 제외 ${fmtGpa(i.exclude)} · 반영 ${fmtGpa(i.replace)}</span></div>`).join('')}</div>
       <span class="rp-label">현재 설정: ${MODE_LABEL[c.st.retakeMode]}</span></div>` : ''}
+    ${gradPanel(c)}
     <div class="rp-block"><span class="rp-label">수강신청 조건</span>
       <span class="${nErr ? 'status-err' : 'status-ok'}">${nErr ? `⚠ 오류 ${nErr}건` : '통과'}</span>
       ${nErr ? `<div class="rp-list rp-detail">${[...new Set(c.reg.errors.map((e) => e.msg))].map((m) => `<div><span>${esc(m)}</span></div>`).join('')}</div>` : ''}</div>
@@ -631,6 +644,79 @@ function comparePage(c) {
 }
 
 // ── 설정 ──
+
+// ── 졸업사정 조회 (PRD 14장, 7.7) ──
+function gradCard(c) {
+  const g = c.grad;
+  const bad = g.rows.filter((r) => !r.done);
+  const lines = bad.slice(0, 3).map((r) => `${esc(r.label)} ${esc(r.item.name)} 잔여 <b class="mono">${fmtCr(r.remain)}</b>`).join(' · ');
+  return `<section class="card">
+    <div class="card-head"><h2>졸업사정</h2><button type="button" class="btn ghost sm" data-act="nav" data-route="graduation">자세히 ›</button></div>
+    <span style="font-size:14px">${bad.length ? `<span class="status-err">이수 N ${bad.length}개</span> · ${lines}${bad.length > 3 ? ' …' : ''}` : '<span class="status-ok">모든 항목 이수 Y</span>'}</span>
+    ${g.missing.length ? `<span class="foot-note" style="color:var(--danger)">단위 미입력 과목 ${g.missing.length}개 — 졸업사정 화면에서 입력하세요</span>` : '<span class="foot-note">졸업학점·전공학점·전공 단위별 조건 · 최종 판정은 HY-in 기준</span>'}
+  </section>`;
+}
+
+function graduationPage(c) {
+  const g = c.grad;
+  const exp = state.ui.gradOpen || {};
+  const showPlanned = c.sim && g.hasPlanned;
+  const yn = (ok) => `<b class="${ok ? 'status-ok' : 'status-err'}">${ok ? 'Y' : 'N'}</b>`;
+  const rows = g.rows.map((r) => {
+    const open = exp[r.item.id];
+    const list = open ? `<tr class="grad-detail"><td colspan="${showPlanned ? 8 : 7}">${r.entries.length
+      ? `<div class="grad-list">${r.entries.map((e) => `<div><span>${esc(e.c.name)}</span><span class="muted">${esc(semName(e.s))}</span><span class="mono">${e.level ? `${e.level}` : '<span style="color:var(--danger)">단위?</span>'}</span><span class="mono">${fmtCr(e.credits)}</span><span>${e.kind === 'earned' ? tag('취득', 'ok') : tag(e.planned ? '예정' : '수강', e.planned ? 'assume' : 'soft')}</span></div>`).join('')}</div>`
+      : '<span class="muted small">집계된 과목이 없습니다</span>'}</td></tr>` : '';
+    return `<tr class="grad-row${r.done ? '' : ' grad-n'}" data-act="grad-toggle" data-id="${esc(r.item.id)}" tabindex="0" aria-expanded="${!!open}">
+      <td>${esc(r.label)}</td><td class="grad-name">${open ? '▾' : '▸'} ${esc(r.item.name)}</td>
+      <td>${fmtCr(r.item.credits)}</td><td>${fmtCr(r.earned)}</td><td>${yn(r.done)}</td><td>${fmtCr(r.remain)}</td><td>${fmtCr(r.taking)}</td>
+      ${showPlanned ? `<td>${yn(r.withTaking)}</td>` : ''}
+    </tr>${list}`;
+  }).join('');
+  return `${banners(c)}
+  <div class="page-head"><div><h1>졸업사정</h1><div class="sub">HY-in 졸업사정조회 중 졸업학점·전공학점·전공 단위별 조건 · 주전공·부전공</div></div>
+    <div class="head-actions"><button type="button" class="btn" data-act="levels-toggle">${state.ui.levelsOpen ? '소속·단위 입력 닫기' : '소속·단위 입력'}</button></div></div>
+  ${g.missing.length && !state.ui.levelsOpen ? `<div class="banner danger"><span>단위 미입력 과목 <b>${g.missing.length}</b>개 — 단위 조건(100~300·400·200~300단위)에 집계되지 않습니다.</span><button type="button" class="btn sm danger" data-act="levels-toggle">한 번에 입력</button></div>` : ''}
+  ${state.ui.levelsOpen ? levelsEditor(c) : ''}
+  <section class="card" style="overflow-x:auto">
+    <table class="table-plain grad-table">
+      <thead><tr><th>전공구분</th><th>이수명</th><th>배당</th><th>취득</th><th>이수</th><th>잔여</th><th>수강</th>${showPlanned ? '<th>예정 포함</th>' : ''}</tr></thead>
+      <tbody>${rows || `<tr><td colspan="7" class="muted">설정에서 졸업사정 항목을 추가하세요</td></tr>`}</tbody>
+    </table>
+  </section>
+  <p class="foot-note">취득 = 이수 인정 학점(F·NP·학점포기·미정 제외, 재수강은 한 번만, P 포함) · 수강 = 성적 미정 과목${showPlanned ? '과 예정 학기 과목' : ''} · 행을 누르면 집계 과목 · 기준 학점은 설정에서 편집 · <b>최종 판정은 HY-in 졸업사정조회 기준입니다.</b></p>`;
+}
+
+/** 소속·단위 몰아서 입력 */
+function levelsEditor(c) {
+  const all = state.ui.levelsAll;
+  const list = all
+    ? allCourses(c.scn).filter(({ c: x, s }) => !x.retakeOf && !s.isPlanned)
+    : c.grad.missing;
+  const seg = (x, field, opts) => `<div class="seg seg-sm" role="group">${opts.map(([v, l]) => `<button type="button" data-act="set-${field}" data-id="${esc(x.id)}" data-v="${v}" aria-pressed="${String((field === 'program' ? courseProgram(x, c.st) : x.level) ?? '') === String(v)}">${l}</button>`).join('')}</div>`;
+  return `<section class="card">
+    <div class="card-head"><h2>소속 · 이수단위 입력</h2>
+      <label class="small muted" style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-act-change="levels-all" ${all ? 'checked' : ''}> 모든 과목 보기</label></div>
+    <span class="foot-note">누르면 바로 저장됩니다 · 확정(잠긴) 학기도 소속·단위는 바로 고칠 수 있습니다 · 재수강 과목은 원과목을 따릅니다</span>
+    ${list.length ? `<div class="levels-list">${list.map(({ c: x, s }) => `<div class="levels-row">
+      <div class="levels-info"><span class="prow-name">${esc(x.name)}</span><span class="muted small">${esc(semName(s))} · ${esc(x.category)} · ${fmtCr(x.credits)}학점</span></div>
+      ${seg(x, 'program', [['major', '주전공'], ['minor', '부전공'], ['other', '교양·기타']])}
+      ${seg(x, 'level', LEVELS.map((l) => [l, String(l)]))}
+    </div>`).join('')}</div>` : '<p class="muted small" style="margin:0">단위 미입력 과목이 없습니다. "모든 과목 보기"로 이미 입력한 과목도 고칠 수 있습니다.</p>'}
+  </section>`;
+}
+
+/** 시뮬레이션 결과 패널 한 줄 */
+function gradPanel(c) {
+  const g = c.grad;
+  const n = g.rows.filter((r) => !r.done).length;
+  const nP = g.rows.filter((r) => !r.withTaking).length;
+  return `<div class="rp-block"><span class="rp-label">졸업사정</span>
+    <button type="button" class="btn ghost sm" style="padding:0;justify-content:flex-start;min-height:28px" data-act="nav" data-route="graduation">${n ? `<span class="status-err">N 항목 ${n}개</span>` : '<span class="status-ok">모두 Y</span>'}${g.hasPlanned ? `<span class="muted small">&nbsp;· 예정 포함 시 N ${nP}개</span>` : ''}</button></div>`;
+}
+
+function courseProgramDefault(c, x) { return courseProgram({ ...x, program: null }, c.st); }
+
 function sw(path, on, label) {
   return `<button type="button" class="switch" role="switch" aria-checked="${!!on}" aria-label="${esc(label)}" data-act="toggle" data-path="${esc(path)}"></button>`;
 }
@@ -641,7 +727,7 @@ function settingsPage(c) {
   const days = last ? Math.floor((Date.now() - last.getTime()) / 86400000) : null;
   const ay = st.admissionYear;
   const theme = st.theme;
-  const isDefaultCat = (name) => ['전공기초(필수)', '전공핵심', '전공심화', '핵심교양', '교양필수', '일반선택', '타전공일반선택'].includes(name);
+  const isDefaultCat = (name) => ['전공기초(필수)', '전공핵심', '전공심화', '핵심교양', '교양필수', '일반선택', '타전공일반선택', '부전공'].includes(name);
   return `<div class="page-head"><h1>설정</h1></div>
   <div class="settings">
     <section class="card"><h2>전공 · 학적</h2>
@@ -674,9 +760,21 @@ function settingsPage(c) {
       <p class="foot-note">학기 평점·우수·우등 표시에만 영향 · 누적 평점(증명용)에서는 항상 제외, 졸업평점에는 항상 포함 · 포털 성적확인서와 대조해 정하세요</p>
     </section>
 
+    <section class="card"><div class="card-head"><h2>졸업사정 항목</h2><span style="display:flex;gap:6px"><button type="button" class="btn sm" data-act="grad-add">+ 추가</button><button type="button" class="btn sm ghost" data-act="grad-reset">기본값</button></span></div>
+      <span class="foot-note">HY-in 졸업사정조회 화면의 배당(기준 학점)을 그대로 넣으세요 · 대상 단위를 고르지 않으면 단위와 관계없이 집계</span>
+      ${(st.graduationItems || []).map((g, i) => `<div class="grad-item">
+        <input class="input sm" style="width:150px" aria-label="이수명" data-set="graduationItems.${i}.name" value="${esc(g.name)}">
+        <select class="input sm" style="width:92px" aria-label="전공구분" data-set="graduationItems.${i}.group">${['major', 'minor'].map((v) => `<option value="${v}" ${g.group === v ? 'selected' : ''}>${PROGRAM_LABEL[v]}</option>`).join('')}</select>
+        <select class="input sm" style="width:124px" aria-label="집계 대상" data-set="graduationItems.${i}.scope">${[['all', '모든 과목'], ['major', '주전공 과목'], ['minor', '부전공 과목'], ['other', '교양·기타']].map(([v, l]) => `<option value="${v}" ${g.scope === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <div class="seg seg-sm" role="group" aria-label="대상 단위">${LEVELS.map((l) => `<button type="button" data-act="grad-level" data-idx="${i}" data-v="${l}" aria-pressed="${g.levels.includes(l)}">${l}</button>`).join('')}</div>
+        <label class="small muted" style="display:flex;gap:4px;align-items:center">배당<input class="input sm" style="width:64px" inputmode="decimal" data-set="graduationItems.${i}.credits" data-type="num" value="${g.credits}"></label>
+        <button type="button" class="btn sm danger" data-act="grad-del" data-idx="${i}" aria-label="${esc(g.name)} 삭제">삭제</button>
+      </div>`).join('')}
+    </section>
+
     <section class="card"><div class="card-head"><h2>이수구분</h2><button type="button" class="btn sm" data-act="add-category">+ 추가</button></div>
       ${st.categories.map((cat, i) => `<div class="field-row"><span class="lbl">${esc(cat.name)}<span class="hint">${cat.major ? '전공 평점 포함' : ''}${cat.requiredFlag ? ' · 필수 지정 가능' : ''}${cat.retakeNeeded ? ' · 포기 시 재이수 안내' : ''}</span></span>
-        <span style="display:flex;gap:8px;align-items:center"><select class="input sm" style="width:110px" aria-label="${esc(cat.name)} 학점포기" data-set="categories.${i}.waivable">${['yes', 'conditional', 'no'].map((w) => `<option value="${w}" ${cat.waivable === w ? 'selected' : ''}>포기 ${WAIVABLE_LABEL[w]}</option>`).join('')}</select>
+        <span style="display:flex;gap:8px;align-items:center"><select class="input sm" style="width:128px" aria-label="${esc(cat.name)} 학점포기" data-set="categories.${i}.waivable">${['yes', 'conditional', 'no'].map((w) => `<option value="${w}" ${cat.waivable === w ? 'selected' : ''}>포기 ${WAIVABLE_LABEL[w]}</option>`).join('')}</select>
         ${isDefaultCat(cat.name) ? '' : `<button type="button" class="btn sm danger" data-act="del-category" data-idx="${i}">삭제</button>`}</span></div>`).join('')}
     </section>
 
@@ -720,6 +818,7 @@ export function renderApp(el) {
   else if (r.name === 'compare') page = comparePage(c);
   else if (r.name === 'advice') page = advicePage(c);
   else if (r.name === 'target') page = targetPage(c);
+  else if (r.name === 'graduation') page = graduationPage(c);
   const body = el.querySelector('.content');
   const scroll = body && el.dataset.route === JSON.stringify(r) + c.scn.id ? body.scrollTop : 0;
   el.innerHTML = `<div class="app${state.ui.drawer ? ' drawer-open' : ''}">

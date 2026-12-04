@@ -222,7 +222,7 @@ export function retakeSemesterImpact(scn, settings) {
  */
 export function syncFromCurrent(sim, cur) {
   const n = { addedSem: 0, addedCourse: 0, updated: 0, removed: 0 };
-  const FIELDS = ['name', 'credits', 'category', 'isRequired', 'delivery', 'track', 'gradingType', 'grade', 'retakeOf', 'courseCode'];
+  const FIELDS = ['name', 'credits', 'category', 'isRequired', 'delivery', 'track', 'gradingType', 'grade', 'retakeOf', 'courseCode', 'program', 'level'];
   const curIds = new Set(allCourses(cur).map((x) => x.c.id));
   const simCourse = new Map(allCourses(sim).map((x) => [x.c.id, x]));
   for (const cs of cur.semesters) {

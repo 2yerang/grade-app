@@ -4,6 +4,7 @@ import { defaultSettings } from '../js/domain/grades.js';
 import { summarize, semesterStats, buildRetake, cumulative } from '../js/domain/calc.js';
 import { waiveCheck, planLists, retakeOriginOptions, applyPlans, compareRetakeVsWaive, retakeSemesterImpact, syncFromCurrent } from '../js/domain/rules.js';
 import { checkRegistration } from '../js/domain/registration.js';
+import { graduationReport, graduationLosses } from '../js/domain/graduation.js';
 import { planAdvice, requiredAverage, targetAnalysis, pendingLetterCredits } from '../js/domain/advisor.js';
 
 let n = 0;
@@ -290,6 +291,61 @@ test('목표 평점 역산: 4.5만 받아도 최소 학점, 계획 반영 비교
   assert.equal(r.rows[1].key, 'plan');
   // 목표가 A0(4.0) 이상이면 A0로는 불가
   assert.equal(targetAnalysis(s, st, 4.2, 18).rows[0].minA0, null);
+});
+
+// ── 졸업사정 (PRD 14장) ──
+const gRow = (rep, id) => rep.rows.find((r) => r.item.id === id);
+
+test('졸업사정: 한 과목이 여러 항목에 동시에, F·NP·W 제외, P 포함, 미정은 수강', () => {
+  const s = scn(S(2024, '1', [
+    C({ grade: 'A0', level: 400 }), // 주전공 400단위 → 졸업·전공·400
+    C({ grade: 'B0', level: 200 }),
+    C({ grade: 'F', level: 300 }),
+    C({ grade: 'C0', level: 300, waived: true }),
+    C({ grade: 'P', gradingType: 'pf', category: '일반선택', credits: 2 }),
+    C({ grade: 'NP', gradingType: 'pf', category: '일반선택' }),
+    C({ grade: 'A0', category: '부전공', level: 200 }),
+    C({ grade: null, category: '부전공', level: 300 }),
+  ]));
+  const r = graduationReport(s, st);
+  assert.equal(gRow(r, 'g_total').earned, 3 + 3 + 2 + 3);
+  assert.equal(gRow(r, 'g_major').earned, 6);
+  assert.equal(gRow(r, 'g_major_4').earned, 3);
+  assert.equal(gRow(r, 'g_major_123').earned, 3);
+  assert.equal(gRow(r, 'g_minor').earned, 3);
+  assert.equal(gRow(r, 'g_minor').taking, 3);
+  assert.equal(gRow(r, 'g_minor_23').earned, 3);
+  assert.equal(gRow(r, 'g_major_4').done, false);
+  assert.equal(gRow(r, 'g_major_4').remain, 3);
+});
+
+test('졸업사정: 재수강은 한 번만, 소속·단위는 원과목, 예정 재수강은 학점 중복 없음', () => {
+  const orig = C({ grade: 'C+', level: 300 });
+  const re = C({ grade: 'A0', retakeOf: orig.id }); // 단위 없음 → 원과목 300 따름
+  const failed = C({ grade: 'F', level: 200 });
+  const plannedRe = C({ grade: 'A0', retakeOf: failed.id });
+  const plannedRe2 = C({ grade: 'A0', retakeOf: orig.id });
+  const s = scn(S(2024, '1', [orig, failed]), S(2025, '1', [re]), S(2027, '1', [plannedRe, plannedRe2], { isPlanned: true }));
+  const r = graduationReport(s, st);
+  assert.equal(gRow(r, 'g_major_123').earned, 3); // 묶음 1번
+  assert.equal(gRow(r, 'g_major_123').taking, 3); // F 과목 재수강만 수강에
+  assert.equal(r.missing.length, 0);
+});
+
+test('졸업사정: 단위 미입력 과목, 학점포기로 Y→N 경고', () => {
+  const items = [{ id: 'm', group: 'minor', name: '전공학점', credits: 6, scope: 'minor', levels: [] }];
+  const st2 = { ...st, graduationItems: items };
+  const a = C({ grade: 'B0', category: '부전공', level: 200 });
+  const b = C({ grade: 'A0', category: '부전공' }); // 단위 없음
+  const s = scn(S(2024, '1', [a, b]));
+  const r = graduationReport(s, st2);
+  assert.equal(r.missing.length, 1);
+  assert.equal(r.rows[0].done, true);
+  const after = JSON.parse(JSON.stringify(s));
+  after.semesters[0].courses[0].waived = true;
+  const loss = graduationLosses(s, after, st2);
+  assert.equal(loss.length, 1);
+  assert.equal(loss[0].text, '부전공 전공학점 3학점 부족');
 });
 
 test('목표 평점 역산', () => {

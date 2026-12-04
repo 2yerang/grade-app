@@ -1,7 +1,8 @@
 // 과목 입력 시트 (PRD 7.3, 9장 검증)
 import { esc, icon, fmtCr } from './h.js';
 import { openModal } from './dialogs.js';
-import { LETTERS, DELIVERY, TRACKS, categoryInfo, gradePoint } from '../domain/grades.js';
+import { LETTERS, DELIVERY, TRACKS, categoryInfo, gradePoint, LEVELS, PROGRAM_LABEL } from '../domain/grades.js';
+import { defaultProgram } from '../domain/graduation.js';
 import { retakeOriginOptions, findCourse } from '../domain/rules.js';
 import { semName, allCourses } from '../domain/calc.js';
 
@@ -9,6 +10,7 @@ const GROUPS = [
   ['major', '주전공 · 경영공학'],
   ['liberal', '교양'],
   ['elective', '선택'],
+  ['minor', '부전공'],
   ['other', '기타'],
 ];
 
@@ -16,7 +18,7 @@ function blankDraft(keep = {}) {
   return {
     name: '', courseCode: '', creditsText: '3', category: keep.category || '', isRequired: false,
     delivery: keep.delivery || 'offline', track: '', gradingType: 'letter', grade: null,
-    isRetake: false, retakeOf: '',
+    isRetake: false, retakeOf: '', program: null, level: null, programTouched: false,
   };
 }
 
@@ -24,7 +26,7 @@ function draftFrom(c) {
   return {
     name: c.name, courseCode: c.courseCode || '', creditsText: fmtCr(c.credits), category: c.category, isRequired: !!c.isRequired,
     delivery: c.delivery || 'offline', track: c.track || '', gradingType: c.gradingType, grade: c.grade,
-    isRetake: !!c.retakeOf, retakeOf: c.retakeOf || '',
+    isRetake: !!c.retakeOf, retakeOf: c.retakeOf || '', program: c.program || null, level: c.level ?? null, programTouched: !!c.program,
   };
 }
 
@@ -42,6 +44,11 @@ function validate(d, ctx) {
   if (cr == null || cr < 0.5 || cr > 6 || Math.round(cr * 2) !== cr * 2) err.credits = '0.5~6 사이, 0.5 단위로 입력하세요';
   if (!d.category) err.category = '이수구분을 선택하세요';
   if (d.isRetake && !d.retakeOf) err.retakeOf = '재수강 원과목을 선택하세요';
+  const prog = d.program || (d.category ? defaultProgram(ctx.settings, d.category) : 'other');
+  if (!d.isRetake && ['major', 'minor'].includes(prog) && d.level == null) {
+    if (!ctx.course) err.level = '이수단위를 선택하세요 (주전공·부전공 과목은 필수)';
+    else warn.push('이수단위가 비어 있어 졸업사정 단위 조건에 집계되지 않습니다');
+  }
 
   const nm = d.name.trim().replace(/\s+/g, '');
   if (nm && ctx.sem.courses.some((c) => c.id !== ctx.course?.id && c.name.replace(/\s+/g, '') === nm)) {
@@ -129,9 +136,19 @@ function render(d, ctx, showErr) {
     <div class="fld">
       <span class="fld-label">이수구분 <span class="req">*</span></span>
       <div class="chips">${catChips}</div>
-      <span class="fld-hint">부전공·복수전공 구분은 개발 예정</span>
+      <span class="fld-hint">부전공 과목은 "부전공"을 고르세요 · 복수전공 구분은 개발 예정</span>
       ${e('category')}
     </div>
+    ${(() => {
+      const prog = d.program || (d.category ? defaultProgram(ctx.settings, d.category) : 'other');
+      const needLevel = ['major', 'minor'].includes(prog) && !d.isRetake;
+      return `<div class="fld">
+      <span class="fld-label">소속 · 이수단위${needLevel ? ' <span class="req">*</span>' : ''}</span>
+      <div class="chips">${['major', 'minor', 'other'].map((p) => radio('program', p, prog === p, PROGRAM_LABEL[p])).join('')}</div>
+      <div class="chips">${LEVELS.map((l) => radio('level', String(l), d.level === l, `${l}단위`)).join('')}${d.level != null && !needLevel ? radio('level', '', false, '없음') : ''}</div>
+      ${d.isRetake ? '<span class="fld-hint">재수강 과목은 졸업사정에서 원과목의 소속·단위를 따릅니다</span>' : e('level') || `<span class="fld-hint">졸업사정 집계용 · 이수구분에 따라 소속이 정해지고 바꿀 수 있습니다${needLevel ? ' · 주전공·부전공은 단위 필수' : ''}</span>`}
+    </div>`;
+    })()}
     ${cat && cat.requiredFlag ? `
     <label class="check-row"><input type="checkbox" name="isRequired" ${d.isRequired ? 'checked' : ''}>
       <div><span>학과 필수 지정 과목</span><span class="fld-hint">체크하면 학점포기 불가 · 후보와 추천에서 빠집니다</span></div></label>` : ''}
@@ -160,7 +177,7 @@ function render(d, ctx, showErr) {
   </div>`;
 }
 
-function readDraft(box, d) {
+function readDraft(box, d, ctx) {
   const val = (n) => box.querySelector(`[name="${n}"]:checked`)?.value;
   const nd = { ...d };
   nd.name = box.querySelector('[name="name"]').value;
@@ -168,6 +185,12 @@ function readDraft(box, d) {
   const custom = box.querySelector('[name="creditsCustom"]').value.trim();
   nd.creditsText = custom || val('creditsQuick') || '';
   nd.category = val('category') || '';
+  const pv = val('program');
+  const oldEff = d.program || (d.category ? defaultProgram(ctx.settings, d.category) : 'other'); // 화면에 표시된 값과 같게
+  if (pv && pv !== oldEff) { nd.program = pv; nd.programTouched = true; } // 사용자가 직접 바꾼 경우만
+  const lv = val('level');
+  nd.level = lv ? Number(lv) : null;
+  if (nd.category !== d.category && !nd.programTouched) nd.program = defaultProgram(ctx.settings, nd.category); // 이수구분에 따라 소속 기본값
   const req = box.querySelector('[name="isRequired"]');
   nd.isRequired = req ? req.checked : false;
   nd.delivery = val('delivery') || 'offline';
@@ -197,7 +220,7 @@ export function openCourseSheet(ctx) {
     onAction: (a, t, box, close) => {
       if (a === 'close') return close();
       if (a === 'save' || a === 'saveMore') {
-        d = readDraft(box, d);
+        d = readDraft(box, d, ctx);
         const v = validate(d, ctx);
         if (Object.keys(v.err).length) { showErr = true; rerender(); return; }
         const data = {
@@ -205,6 +228,7 @@ export function openCourseSheet(ctx) {
           isRequired: categoryInfo(ctx.settings, d.category).requiredFlag ? d.isRequired : false,
           delivery: d.delivery, track: d.track || null, gradingType: d.gradingType, grade: d.grade,
           retakeOf: d.isRetake ? d.retakeOf : null,
+          program: d.program || defaultProgram(ctx.settings, d.category), level: d.level ?? null,
         };
         ctx.onSave(data, ctx.course);
         if (a === 'saveMore') {
@@ -320,6 +344,7 @@ export function openCourseSheet(ctx) {
     d.isRequired = !!c.isRequired;
     d.delivery = c.delivery || d.delivery;
     d.track = c.track || '';
+    d.program = c.program || null; d.level = c.level ?? null; d.programTouched = !!c.program;
     d.gradingType = 'letter';
     ctx.filledFrom = `${semName(o.s)} ${c.grade}`;
   }
@@ -327,7 +352,7 @@ export function openCourseSheet(ctx) {
     const n = e.target.name;
     if (!n || e.target.type === 'text' || e.target.tagName === 'INPUT' && e.target.type !== 'radio' && e.target.type !== 'checkbox') return;
     if (n === 'creditsQuick') box.querySelector('[name="creditsCustom"]').value = '';
-    d = readDraft(box, d);
+    d = readDraft(box, d, ctx);
     // 재수강 체크 시: 입력한 과목명과 같은 C+ 이하 과목이 있으면 원과목으로 자동 선택
     if (n === 'isRetake' && d.isRetake && !d.retakeOf) {
       const nm = d.name.trim().replace(/\s+/g, '');

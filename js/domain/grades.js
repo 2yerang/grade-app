@@ -36,7 +36,22 @@ export const DEFAULT_CATEGORIES = [
   { name: '교양필수', waivable: 'conditional', group: 'liberal' },
   { name: '일반선택', waivable: 'no', group: 'elective' },
   { name: '타전공일반선택', waivable: 'yes', group: 'elective', otherMajor: true },
+  { name: '부전공', waivable: 'no', group: 'minor', minor: true }, // 2026-12-04 연극영화학과 부전공. 포기 가능 여부 확인 필요
 ];
+
+// 졸업사정 조회 항목 (PRD 14.1, 2026-12-04 HY-in 화면 기준). group = 전공구분(표시), scope = 집계 대상 소속
+export const PROGRAM_LABEL = { major: '주전공', minor: '부전공', other: '교양·기타' };
+export const LEVELS = [100, 200, 300, 400];
+export function defaultGraduationItems() {
+  return [
+    { id: 'g_total', group: 'major', name: '졸업학점', credits: 120, scope: 'all', levels: [] },
+    { id: 'g_major', group: 'major', name: '전공학점', credits: 48, scope: 'major', levels: [] },
+    { id: 'g_major_123', group: 'major', name: '전공 100~300단위', credits: 42, scope: 'major', levels: [100, 200, 300] },
+    { id: 'g_major_4', group: 'major', name: '전공 400단위', credits: 6, scope: 'major', levels: [400] },
+    { id: 'g_minor', group: 'minor', name: '전공학점', credits: 21, scope: 'minor', levels: [] },
+    { id: 'g_minor_23', group: 'minor', name: '전공 200~300단위', credits: 12, scope: 'minor', levels: [200, 300] },
+  ];
+}
 
 export const WAIVABLE_LABEL = { yes: '가능', conditional: '조건부', no: '불가' };
 
@@ -60,6 +75,7 @@ export function defaultSettings() {
       retakeCount: { on: true, value: 2 },
       duplicate: { on: true },
     },
+    graduationItems: defaultGraduationItems(),
     advisorIncludeConditional: true,
     theme: 'system',
     lastBackupAt: null,

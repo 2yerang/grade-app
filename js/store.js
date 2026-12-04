@@ -1,5 +1,5 @@
 // 상태 + 저장(localStorage) + 백업 (PRD 8장, F-07)
-import { defaultSettings, DEFAULT_CATEGORIES } from './domain/grades.js';
+import { defaultSettings, DEFAULT_CATEGORIES, defaultGraduationItems, LEVELS } from './domain/grades.js';
 
 const KEY = 'grade-webapp:v1';
 export const VERSION = 1;
@@ -30,6 +30,14 @@ export function normalize(raw) {
   s.percentile = { ...base.percentile, ...(s.percentile || {}) };
   s.rules = Object.fromEntries(Object.entries(base.rules).map(([k, v]) => [k, { ...v, ...((s.rules || {})[k] || {}) }]));
   if (!Array.isArray(s.categories) || !s.categories.length) s.categories = DEFAULT_CATEGORIES.map((c) => ({ ...c }));
+  // 2026-12-04: 기본 이수구분에 "부전공" 추가 (이전 데이터에 없으면 덧붙임)
+  for (const d of DEFAULT_CATEGORIES) if (!s.categories.some((c) => c.name === d.name)) s.categories.push({ ...d });
+  if (!Array.isArray(s.graduationItems)) s.graduationItems = defaultGraduationItems();
+  s.graduationItems = s.graduationItems.map((g, i) => ({
+    id: String(g.id || `g_${i}`), group: g.group === 'minor' ? 'minor' : 'major', name: String(g.name || '항목'),
+    credits: Number(g.credits) || 0, scope: ['all', 'major', 'minor', 'other'].includes(g.scope) ? g.scope : 'all',
+    levels: Array.isArray(g.levels) ? g.levels.filter((l) => LEVELS.includes(l)) : [],
+  }));
   const scenarios = raw.scenarios.map((sc) => {
     if (!sc || !Array.isArray(sc.semesters)) throw new Error('시나리오 형식이 올바르지 않습니다');
     return {
@@ -47,6 +55,7 @@ export function normalize(raw) {
             return {
               id: String(c.id), name: c.name, credits: c.credits, category: c.category || '일반선택', isRequired: !!c.isRequired,
               delivery: c.delivery || 'offline', track: c.track || null, plan: c.plan || 'none', planGrade: c.planGrade || null,
+              program: ['major', 'minor', 'other'].includes(c.program) ? c.program : null, level: LEVELS.includes(c.level) ? c.level : null,
               gradingType: c.gradingType === 'pf' ? 'pf' : 'letter', grade: c.grade ?? null, retakeOf: c.retakeOf || null,
               courseCode: c.courseCode || null, waived: !!c.waived, waivedAt: c.waivedAt || null,
               assumption: c.assumption || null, autoFromPlan: c.autoFromPlan || null,
@@ -71,6 +80,9 @@ export const state = {
     advice: {}, // { grade, mode: 'fixed' | 'free' }
     target: null, // { target, credits }
     back: null,
+    gradOpen: {},
+    levelsOpen: false,
+    levelsAll: false,
     plansSeg: 'retake',
     expanded: {},
     compare: [],
