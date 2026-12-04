@@ -627,19 +627,59 @@ async function delCategory(idx) {
 }
 
 // ── 데이터 ──
+// 아이패드 Safari: 페이지에 붙어 있지 않은 file input은 파일을 골라도 change가 오지 않는 경우가 있어
+// 숨긴 input을 페이지에 계속 붙여 두고 재사용한다. accept는 두지 않는다(iCloud의 .json이 회색으로 막히는 경우 방지).
+function fileInput() {
+  let inp = document.getElementById('import-file');
+  if (!inp) {
+    inp = document.createElement('input');
+    inp.type = 'file';
+    inp.id = 'import-file';
+    inp.setAttribute('aria-hidden', 'true');
+    inp.tabIndex = -1;
+    inp.style.cssText = 'position:fixed;left:-1000px;top:0;width:1px;height:1px;opacity:0';
+    document.body.appendChild(inp);
+    const handle = () => {
+      const f = inp.files && inp.files[0];
+      if (f) importChosen(f);
+      inp.value = ''; // 같은 파일을 다시 골라도 동작하도록
+    };
+    inp.addEventListener('change', handle);
+  }
+  return inp;
+}
+
+function readText(f) {
+  if (f.text) return f.text();
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result);
+    r.onerror = () => rej(r.error || new Error('파일을 읽지 못했습니다'));
+    r.readAsText(f);
+  });
+}
+
 function importFile() {
-  const inp = document.createElement('input');
-  inp.type = 'file';
-  inp.accept = 'application/json,.json';
-  inp.onchange = async () => {
-    const f = inp.files && inp.files[0];
-    if (!f) return;
-    let data;
+  fileInput().click();
+}
+
+async function importChosen(f) {
+  toast(`${f.name} 읽는 중…`, { ms: 2500 });
+  let data;
+  {
+    let text;
     try {
-      data = normalize(JSON.parse(await f.text()));
+      text = await readText(f);
     } catch (e) {
-      return alertDialog({ title: '가져오기 실패', body: `파일 형식이 올바르지 않습니다: ${esc(e.message)}<br>기존 데이터는 그대로 유지됩니다.` });
+      return alertDialog({ title: '가져오기 실패', body: `파일을 읽지 못했습니다: ${esc(e.message)}<br>iCloud 파일이면 파일 앱에서 한 번 열어 다운로드한 뒤 다시 시도하세요. 기존 데이터는 그대로입니다.` });
     }
+    try {
+      data = normalize(JSON.parse(String(text).replace(/^﻿/, '')));
+    } catch (e) {
+      return alertDialog({ title: '가져오기 실패', body: `이 앱의 백업 파일이 아닙니다 (${esc(f.name)}): ${esc(e.message)}<br>기존 데이터는 그대로 유지됩니다.` });
+    }
+  }
+  {
     const n = data.scenarios.reduce((a, s) => a + allCourses(s).length, 0);
     const mode = await actionSheet({
       title: '가져오기 방식', sub: `${f.name} · 탭 ${data.scenarios.length}개 · 과목 ${n}개`,
@@ -658,9 +698,8 @@ function importFile() {
     applyTheme();
     save();
     go({ name: 'dashboard' });
-    toast('가져오기 완료');
-  };
-  inp.click();
+    toast(`가져오기 완료 · 과목 ${n}개`);
+  }
 }
 
 async function resetAll() {
